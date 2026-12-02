@@ -208,6 +208,7 @@ export async function POST(req: NextRequest) {
           errorMsg.includes('No connected') ||
           errorMsg.includes('invalid_grant') ||
           errorMsg.includes('Token has been expired or revoked') ||
+          errorMsg.includes('Token expired and refresh failed') ||
           errorMsg.includes('User was not found');
 
         // Diagnostics must also survive a failure to record/acknowledge the error.

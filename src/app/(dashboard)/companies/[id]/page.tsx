@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { getDriveDisplayName } from '@/lib/drive-display';
 import { inferEducationLevel, selectEducationCompensation } from '@/lib/education-compensation';
-import { getJobDisplayOverrides } from '@/lib/job-display-evidence';
+import { readJobDisplayOverrides } from '@/lib/job-display-data';
 import { extractRegistrationRequirements, readRegistrationRequirements, type RegistrationRequirements } from '@/lib/sync/extraction/registration-requirements';
 import { notFound, redirect } from 'next/navigation';
 import { requireSession } from '@/lib/auth';
@@ -337,7 +337,7 @@ export default async function CompanyDetailPage(props: {
         .in('id', missingLinkedIds),
       supabase
         .from('college_emails')
-        .select('id, subject, sender_email, received_at, created_at, body_text, classification')
+        .select('id, subject, sender_email, received_at, created_at, classification')
         .in('id', missingLinkedIds),
     ]);
     for (const em of (extraPersonal || [])) {
@@ -356,8 +356,7 @@ export default async function CompanyDetailPage(props: {
         subject: em.subject,
         sender: em.sender_email,
         received_at: em.received_at || em.created_at,
-        body_snippet: (em as any).body_text ? (em as any).body_text.slice(0, 500) : '',
-        body_text: (em as any).body_text || '',
+        body_snippet: '',
         classification: em.classification,
         is_college_broadcast: true,
       });
@@ -476,7 +475,7 @@ export default async function CompanyDetailPage(props: {
   if (orConditions.length > 0) {
     const { data: collegeEmailRows } = await supabase
       .from('college_emails')
-      .select('id, subject, sender_email, received_at, created_at, classification, parsed_company_name, parsed_drive_numbers, body_text')
+      .select('id, subject, sender_email, received_at, created_at, classification, parsed_company_name, parsed_drive_numbers, parsed_events')
       .or(orConditions.join(','))
       .order('received_at', { ascending: false })
       .limit(50);
@@ -542,8 +541,10 @@ export default async function CompanyDetailPage(props: {
             continue;
           }
 
-          // 2. Reject circulars whose scheduled date is in the distant past (respecting body date for forwards/replies)
-          const scheduledDate = parseScheduledDate(sub, (ce as any).body_text);
+          // 2. Reject circulars whose scheduled date is in the distant past (using subject + stored parsed_events)
+          const firstEventStart = Array.isArray((ce as any).parsed_events) ? (ce as any).parsed_events[0]?.startTime : null;
+          const eventStartMs = firstEventStart ? new Date(firstEventStart).getTime() : NaN;
+          const scheduledDate = parseScheduledDate(sub) ?? (Number.isFinite(eventStartMs) ? eventStartMs : null);
           if (scheduledDate && driveMinAllowedTime > 0 && scheduledDate < driveMinAllowedTime - 7 * 86400000) {
             continue;
           }
@@ -591,7 +592,6 @@ export default async function CompanyDetailPage(props: {
   if (targetDrive?.source_college_email_id && !excludedEmailIds.has(targetDrive.source_college_email_id) && !canonicalIds.includes(targetDrive.source_college_email_id)) {
     canonicalIds.push(targetDrive.source_college_email_id);
   }
-  const canonicalBodyById = new Map<string, string>();
   const registrationRequirementsById = new Map<string, RegistrationRequirements>();
   const canonicalMessageIdById = new Map<string, string>();
   let attachmentByCollegeEmailId = new Map<string, string[]>();
@@ -599,7 +599,7 @@ export default async function CompanyDetailPage(props: {
     const [canonicalRes, attachmentRes] = await Promise.all([
       supabase
         .from('college_emails')
-        .select('id, body_text, message_id, subject, registration_requirements:parsed_job_details->registrationRequirements')
+        .select('id, message_id, subject, registration_requirements:parsed_job_details->registrationRequirements')
         .in('id', canonicalIds),
       supabase
         .from('college_attachments')
@@ -609,13 +609,11 @@ export default async function CompanyDetailPage(props: {
     ]);
 
     if (canonicalRes.error) {
-      console.warn('[CompanyDetailPage] Could not load college email bodies:', canonicalRes.error.message);
+      console.warn('[CompanyDetailPage] Could not load college email metadata:', canonicalRes.error.message);
     } else {
       for (const canonical of canonicalRes.data || []) {
-        const body = canonical.body_text || '';
-        if (body) canonicalBodyById.set(canonical.id, body);
         const requirements = readRegistrationRequirements(canonical.registration_requirements)
-          || extractRegistrationRequirements({ subject: canonical.subject || '', bodyPlain: body });
+          || extractRegistrationRequirements({ subject: canonical.subject || '' });
         if (requirements) registrationRequirementsById.set(canonical.id, requirements);
         if (canonical.message_id) canonicalMessageIdById.set(canonical.id, canonical.message_id);
       }
@@ -655,8 +653,12 @@ export default async function CompanyDetailPage(props: {
   });
   const collegeAccount = (gmailAccounts || []).find((acc) => acc.account_type === 'college');
   const educationLevel = inferEducationLevel(collegeAccount?.email);
-  const jobOverrides = targetDrive?.source_college_email_id && !excludedEmailIds.has(targetDrive.source_college_email_id)
-    ? getJobDisplayOverrides(canonicalBodyById.get(targetDrive.source_college_email_id) || '') : {};
+  const jobOverrideMap = targetDrive?.source_college_email_id && !excludedEmailIds.has(targetDrive.source_college_email_id)
+    ? await readJobDisplayOverrides(supabase, [targetDrive])
+    : new Map();
+  const jobOverrides = targetDrive?.source_college_email_id
+    ? jobOverrideMap.get(targetDrive.source_college_email_id) || {}
+    : {};
 
   // Filter candidate matches to only those belonging to this company's emails
   const companyEmailIds = new Set([
@@ -772,7 +774,7 @@ export default async function CompanyDetailPage(props: {
         subject: em.subject || 'Campus Placement Notice',
         sender: em.sender || '',
         receivedAt: em.received_at || new Date().toISOString(),
-        snippet: (colId ? canonicalBodyById.get(colId) : null) || em.body_snippet || '',
+        snippet: em.body_snippet ? em.body_snippet.slice(0, 300) : '',
         classification: em.classification || 'general',
         threadId: em.thread_id || null,
         gmailMessageId: em.gmail_message_id || null,

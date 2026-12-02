@@ -302,7 +302,7 @@ export async function GET(req: NextRequest) {
     if (q) {
       let collegeQuery = supabase
         .from('college_emails')
-        .select('id, subject, sender_email, received_at, created_at, body_text, parsed_drive_numbers')
+        .select('id, subject, sender_email, received_at, created_at, parsed_drive_numbers')
         .or(`subject.ilike.%${q}%,parsed_company_name.ilike.%${q}%`)
         .order('received_at', { ascending: false })
         .limit(30);
@@ -339,7 +339,7 @@ export async function GET(req: NextRequest) {
             subject: cm.subject || 'No Subject',
             sender: cm.sender_email || 'vitlions2027@vitbhopal.ac.in',
             receivedAt: cm.received_at || cm.created_at,
-            snippet: (cm.body_text || '').slice(0, 300),
+            snippet: '',
             canonicalEmailId: cm.id,
             placementDriveId: null,
             receiptCount: 1,
