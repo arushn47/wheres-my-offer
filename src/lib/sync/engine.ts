@@ -1334,7 +1334,10 @@ export async function processPage(
         if (isPersonal) {
           // Personal accounts are strictly filtered by Gmail query to noreply.cdcinfo@vitstudent.ac.in
           // and are NEVER canonicalized. Fetch full message directly, skipping redundant metadata roundtrip.
-          const parsedEmail = await withQuotaBackoff(() => fetchMessageDetail(gmail, msgId));
+          const parsedEmail = await readGmailMessageIfPresent(() => withQuotaBackoff(() => fetchMessageDetail(gmail, msgId)));
+          if (!parsedEmail) {
+            return { msgId, isSkippedDup: false, parsedEmail: null };
+          }
           const senderLower = (parsedEmail.senderEmail || parsedEmail.sender || '').toLowerCase();
           if (!isTrustedPlacementSender(senderLower, true) || BLOCKED_SENDERS.test(senderLower)) {
             return { msgId, isSkippedDup: false, parsedEmail: null };
@@ -1342,7 +1345,10 @@ export async function processPage(
           return { msgId, isSkippedDup: false, parsedEmail };
         }
 
-        const metadata = await withQuotaBackoff(() => fetchMessageMetadata(gmail, msgId));
+        const metadata = await readGmailMessageIfPresent(() => withQuotaBackoff(() => fetchMessageMetadata(gmail, msgId)));
+        if (!metadata) {
+          return { msgId, isSkippedDup: false, parsedEmail: null };
+        }
         const subj = (metadata.subject || '').toLowerCase();
         const snippet = (metadata.snippet || '').toLowerCase();
         const senderLower = (metadata.senderEmail || '').toLowerCase();
@@ -1376,7 +1382,7 @@ export async function processPage(
           };
         }
 
-        const parsedEmail = await withQuotaBackoff(() => fetchMessageDetail(gmail, msgId));
+        const parsedEmail = await readGmailMessageIfPresent(() => withQuotaBackoff(() => fetchMessageDetail(gmail, msgId)));
         return { msgId, isSkippedDup: false, parsedEmail };
       })
     );
